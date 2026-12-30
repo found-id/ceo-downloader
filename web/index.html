@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ceo Downloader</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23d97757' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><path d='M12 4v11m-5-4 5 5 5-5M5 20h14'/></svg>">
+<style>
+:root{--bg:#262624;--card:#30302e;--elev:#353432;--line:rgba(250,249,245,.08);--line2:rgba(250,249,245,.13);--text:#f5f4ef;--muted:#c3c0b6;--faint:#8f8d86;--accent:#d97757;--ok:#7fb27f;--warn:#d9a557;--danger:#e07a6b}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--text);font:14px/1.45 "Inter Variable","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;padding:28px 20px 40px}
+main{max-width:760px;margin:auto}
+header{display:flex;align-items:baseline;gap:12px;margin-bottom:18px}
+h1{font:600 24px "Source Serif 4 Variable",Georgia,serif;letter-spacing:-.01em;flex:1}
+#sum{color:var(--faint);font-size:13px}
+input{background:var(--card);border:1px solid var(--line);border-radius:10px;color:var(--text);font:inherit;padding:10px 12px;width:100%;outline:0}
+input:focus{border-color:var(--line2)}
+button{background:var(--elev);border:1px solid var(--line);border-radius:8px;color:var(--text);font:inherit;font-size:13px;padding:5px 12px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:var(--line2);background:#3d3c39}
+button.main{background:var(--accent);border-color:var(--accent);color:#fff;border-radius:10px;padding:0 20px;font-size:14px}
+.row{display:flex;gap:8px}
+details{margin:10px 0 0;color:var(--faint);font-size:13px}
+summary{cursor:pointer;width:max-content}
+details>div{display:grid;gap:8px;margin-top:10px}
+label{display:grid;grid-template-columns:150px 1fr;align-items:center;gap:8px}
+#err{color:var(--danger);font-size:13px;min-height:20px;margin:8px 0}
+.job{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:10px}
+.top{display:flex;gap:6px;align-items:center}
+.name{flex:1;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.bar{height:4px;border-radius:2px;background:var(--line2);margin:11px 0 9px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent);transition:width 1s linear}
+.done .bar i{background:var(--ok)}.paused .bar i,.queued .bar i{background:var(--faint)}.expired .bar i,.error .bar i{background:var(--danger)}
+.info{color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
+.note{color:var(--warn);font-size:12.5px;margin-top:4px;word-break:break-all}
+.empty{color:var(--faint);text-align:center;padding:60px 0}
+</style>
+<main>
+<header><h1>Ceo Downloader</h1><span id="sum"></span></header>
+<form id="add" class="row"><input id="url" placeholder="Tempel link unduhan lalu Enter" autofocus><button class="main">Unduh</button></form>
+<details><summary>Lanjutkan berkas setengah jadi</summary><div>
+<input id="partial" placeholder="Lokasi berkas setengah jadi (mis. C:\Users\...\Downloads\film.iso), isi link di atas">
+<span>Berkas asli disalin, tidak diubah.</span></div></details>
+<details id="opt"><summary>Pengaturan</summary><div>
+<label>Folder simpan<input id="dir"></label>
+<label>Unduhan bersamaan<input id="max" type="number" min="1" max="10"></label>
+<label>Batas kecepatan (KB/s)<input id="limit" type="number" min="0" placeholder="0 = tanpa batas"></label>
+<div class="row"><button id="save">Simpan</button><button id="quit">Matikan Ceo Downloader</button></div></div></details>
+<p id="err"></p><div id="list"></div>
+</main>
+<script>
+const TOKEN='__TOKEN__',$=s=>document.querySelector(s);let last='',filled=false,off=false;
+async function api(p,body){const r=await fetch('/api/'+p,{method:body?'POST':'GET',headers:{'X-Ceo-Token':TOKEN},body:body&&JSON.stringify(body)});const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+const size=b=>{if(!b)return'0 B';const u=['B','KB','MB','GB','TB'],i=Math.min(4,Math.floor(Math.log2(b)/10));return(b/1024**i).toFixed(i>1?2:0)+' '+u[i]};
+const left=s=>s<60?Math.ceil(s)+' dtk':s<3600?Math.ceil(s/60)+' mnt':(s/3600).toFixed(1)+' jam';
+const label={queued:'Antre',active:'Mengunduh',paused:'Dijeda',done:'Selesai',error:'Gagal',expired:'Perlu link baru'};
+function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+async function act(id,action,value){$('#err').textContent='';try{await api('act',{id,action,value})}catch(e){$('#err').textContent=e.message}last='';tick()}
+function card(j){const d=el('div','job '+j.state),top=el('div','top');top.append(el('span','name',j.name));top.firstChild.title=j.name;
+ const btn=(t,f)=>{const b=el('button',null,t);b.onclick=f;top.append(b)},A=a=>()=>act(j.id,a);
+ if(j.state==='done'){btn('Buka',A('open'));btn('Folder',A('folder'));btn('Cek SHA-256',A('hash'));btn('Hapus dari daftar',A('remove'))}
+ else{if(j.state==='active'||j.state==='queued')btn('Jeda',A('pause'));else btn('Lanjutkan',A('resume'));
+  btn('Ganti link',()=>{const u=prompt('Link baru untuk berkas yang sama:');if(u)act(j.id,'link',u)});
+  btn('Batal',()=>{if(confirm('Batalkan dan hapus bagian yang sudah terunduh?'))act(j.id,'remove')})}
+ const pct=j.total?Math.min(100,j.done*100/j.total):0,bar=el('div','bar'),fill=el('i');fill.style.width=pct+'%';bar.append(fill);
+ const info=[label[j.state],j.total?size(j.done)+' dari '+size(j.total)+' ('+pct.toFixed(1)+'%)':size(j.done)];
+ if(j.state==='active'){info.push(size(j.speed)+'/s',j.conns+' koneksi');if(j.speed&&j.total)info.push(left((j.total-j.done)/j.speed)+' lagi')}
+ d.append(top,bar,el('div','info',info.join(' · ')));
+ if(j.note)d.append(el('div','note',j.note));if(j.sha256)d.append(el('div','info','SHA-256: '+j.sha256));return d}
+async function tick(){if(off)return;try{const s=await api('state'),now=JSON.stringify(s);
+ if(!filled){filled=true;$('#dir').value=s.settings.dir;$('#max').value=s.settings.max;$('#limit').value=s.settings.limit}
+ if(now===last)return;last=now;const run=s.jobs.filter(j=>j.state==='active'),sp=run.reduce((a,j)=>a+j.speed,0);
+ $('#sum').textContent=run.length?run.length+' berjalan · '+size(sp)+'/s':'';
+ document.title=run.length&&run[0].total?Math.floor(run[0].done*100/run[0].total)+'% · Ceo Downloader':'Ceo Downloader';
+ $('#list').replaceChildren(...(s.jobs.length?s.jobs.map(card):[el('div','empty','Belum ada unduhan. Jendela ini boleh ditutup, unduhan tetap jalan.')]))}
+ catch(e){last='';$('#list').replaceChildren(el('div','empty','Ceo Downloader tidak berjalan. Buka lagi dari shortcut di desktop.'))}}
+$('#add').onsubmit=async e=>{e.preventDefault();$('#err').textContent='Memeriksa link...';try{await api('add',{url:$('#url').value,partial:$('#partial').value});$('#url').value=$('#partial').value='';$('#err').textContent=''}catch(x){$('#err').textContent=x.message}last='';tick()};
+$('#save').onclick=async()=>{await api('settings',{dir:$('#dir').value,max:+$('#max').value,limit:+$('#limit').value});$('#opt').open=false;filled=false;last='';tick()};
+$('#quit').onclick=async()=>{if(confirm('Matikan? Unduhan berhenti sampai dibuka lagi.')){await api('quit',{});off=true;$('#list').replaceChildren(el('div','empty','Sudah dimatikan.'))}};
+tick();setInterval(tick,1000);
+</script>
+</html>
