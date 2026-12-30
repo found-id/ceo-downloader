@@ -2,7 +2,9 @@
 package main
 
 import (
-	_ "embed"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -18,6 +20,9 @@ var page string
 
 //go:embed web/logo.png
 var logo []byte
+
+//go:embed web/fonts/*.woff2
+var fonts embed.FS
 
 func lockThread() { runtime.LockOSThread() }
 
@@ -88,6 +93,15 @@ func main() {
 		w.Header().Set("Content-Type", "image/png")
 		w.Write(logo)
 	})
+	files := http.FileServerFS(fonts)
+	mux.HandleFunc("GET /fonts/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "max-age=31536000")
+		r.URL.Path = "/web" + r.URL.Path
+		files.ServeHTTP(w, r)
+	})
+	// An open window reloads itself when a newer version has taken over.
+	sum := sha256.Sum256([]byte(page))
+	ui := hex.EncodeToString(sum[:6])
 	api := func(path string, h func(w http.ResponseWriter, r *http.Request)) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("X-Ceo-Token") != token {
@@ -107,7 +121,7 @@ func main() {
 			c.Headers = nil // cookies stay here
 			list = append(list, c)
 		}
-		reply(w, map[string]any{"jobs": list, "settings": e.Set, "meter": &e.meter, "lifetime": e.Life}, nil)
+		reply(w, map[string]any{"jobs": list, "settings": e.Set, "meter": &e.meter, "lifetime": e.Life, "ui": ui}, nil)
 	})
 	api("POST /api/add", func(w http.ResponseWriter, r *http.Request) {
 		var a AddReq

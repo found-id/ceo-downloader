@@ -692,6 +692,23 @@ func (e *Engine) Act(id, action, value string) error {
 			j.URL, j.State, j.next, j.tries, j.Note = u.String(), "queued", time.Time{}, 0, ""
 		case "top":
 			e.Jobs = append([]*Job{j}, append(e.Jobs[:i:i], e.Jobs[i+1:]...)...)
+		case "now":
+			if j.State == "done" || j.State == "active" {
+				break
+			}
+			j.State, j.next, j.tries, j.Note = "queued", time.Time{}, 0, ""
+			e.Jobs = append([]*Job{j}, append(e.Jobs[:i:i], e.Jobs[i+1:]...)...)
+			var running []*Job
+			for _, o := range e.Jobs {
+				if o.State == "active" {
+					running = append(running, o)
+				}
+			}
+			if len(running) >= e.Set.Max {
+				last := running[len(running)-1]
+				e.stop(last)
+				last.State = "queued"
+			}
 		case "limit":
 			n, err := strconv.Atoi(strings.TrimSpace(value))
 			if err != nil || n < 0 {

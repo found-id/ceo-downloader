@@ -28,8 +28,41 @@ type Meter struct {
 	Peak      int64    `json:"peak"`
 	History   []Sample `json:"history"`
 
+	Drives []Drive `json:"drives"`
+
+	ticks                    int
 	idle, total, read, write uint64
 	in, out                  map[string]uint32
+}
+
+type Drive struct {
+	Root  string `json:"root"`
+	Label string `json:"label"`
+	Free  uint64 `json:"free"`
+	Total uint64 `json:"total"`
+}
+
+// drives lists the fixed and removable disks with their room.
+func drives() (out []Drive) {
+	mask, _, _ := kernel32.NewProc("GetLogicalDrives").Call()
+	for i := 0; i < 26; i++ {
+		if mask&(1<<i) == 0 {
+			continue
+		}
+		root := string(rune('A'+i)) + `:\`
+		p, _ := syscall.UTF16PtrFromString(root)
+		if t, _, _ := kernel32.NewProc("GetDriveTypeW").Call(uintptr(unsafe.Pointer(p))); t != 2 && t != 3 {
+			continue
+		}
+		var free, total uint64
+		if r, _, _ := kernel32.NewProc("GetDiskFreeSpaceExW").Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&free)), uintptr(unsafe.Pointer(&total)), 0); r == 0 || total == 0 {
+			continue
+		}
+		var name [64]uint16
+		kernel32.NewProc("GetVolumeInformationW").Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&name[0])), 64, 0, 0, 0, 0, 0)
+		out = append(out, Drive{root, syscall.UTF16ToString(name[:]), free, total})
+	}
+	return
 }
 
 type Sample struct {
@@ -43,6 +76,10 @@ type Sample struct {
 func (m *Meter) sample(speed int64, pid int, dir string) {
 	var s Sample
 	s.Down = speed
+	if m.ticks%10 == 0 {
+		m.Drives = drives()
+	}
+	m.ticks++
 	m.Peak = max(m.Peak, speed)
 
 	var idle, kern, user syscall.Filetime
