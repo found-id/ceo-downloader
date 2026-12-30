@@ -31,7 +31,8 @@ if ($state) {
 }
 Copy-Item bin\CeoDownloader.exe, bin\aria2c.exe $app -Force
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Ceo Downloader.lnk'))
-$s.TargetPath = "$app\CeoDownloader.exe"; $s.WorkingDirectory = $app; $s.Save()
+$s.TargetPath = "$app\CeoDownloader.exe"; $s.WorkingDirectory = $app; $s.IconLocation = "$app\CeoDownloader.exe,0"; $s.Save()
+ie4uinit.exe -show   # the shortcut shows the new icon at once
 # Start at login is switched on once; after that the setting in the app decides.
 if ($fresh) { Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' CeoDownloader "`"$app\CeoDownloader.exe`" --background" }
 if ($state) { Start-Process "$app\CeoDownloader.exe" --background }

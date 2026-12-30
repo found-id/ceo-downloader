@@ -134,8 +134,9 @@ func powershell(script string, env ...string) *exec.Cmd {
 }
 
 func notify(title, text string) {
-	c := powershell(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $n=New-Object Windows.Forms.NotifyIcon; $n.Icon=[Drawing.SystemIcons]::Information; $n.Visible=$true; $n.ShowBalloonTip(5000,$env:CEO_T,$env:CEO_M,'Info'); Start-Sleep 6; $n.Dispose()`,
-		"CEO_T="+title, "CEO_M="+text)
+	exe, _ := os.Executable()
+	c := powershell(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $n=New-Object Windows.Forms.NotifyIcon; $n.Icon=[Drawing.Icon]::ExtractAssociatedIcon($env:CEO_EXE); $n.Visible=$true; $n.ShowBalloonTip(5000,$env:CEO_T,$env:CEO_M,'Info'); Start-Sleep 6; $n.Dispose()`,
+		"CEO_T="+title, "CEO_M="+text, "CEO_EXE="+exe)
 	if c.Start() == nil {
 		go c.Wait()
 	}

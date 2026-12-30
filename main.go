@@ -16,6 +16,9 @@ import (
 //go:embed web/index.html
 var page string
 
+//go:embed web/logo.png
+var logo []byte
+
 func lockThread() { runtime.LockOSThread() }
 
 func env(k, d string) string {
@@ -80,6 +83,10 @@ func main() {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Write([]byte(strings.Replace(page, "__TOKEN__", token, 1)))
+	})
+	mux.HandleFunc("GET /logo.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(logo)
 	})
 	api := func(path string, h func(w http.ResponseWriter, r *http.Request)) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
