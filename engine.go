@@ -40,6 +40,12 @@ type Job struct {
 	SHA256  string    `json:"sha256,omitempty"`
 	Added   time.Time `json:"added"`
 
+	Limit    int       `json:"limit,omitempty"` // KB/s for this one
+	Elapsed  int64     `json:"elapsed"`         // seconds spent downloading
+	Peak     int64     `json:"peak"`
+	Finished time.Time `json:"finished,omitempty"`
+	Pieces   string    `json:"pieces,omitempty"` // 0-9 per cell of the map
+
 	gid   string
 	next  time.Time
 	tries int
@@ -49,6 +55,61 @@ type Settings struct {
 	Dir   string `json:"dir"`
 	Max   int    `json:"max"`
 	Limit int    `json:"limit"` // KB/s, 0 = none
+	// Zero values are the defaults, so an older jobs.json reads fine.
+	Conns    int    `json:"conns"`
+	MinSplit int    `json:"minSplit"` // MB
+	Retry    int    `json:"retry"`    // seconds
+	Agent    string `json:"agent"`
+	Proxy    string `json:"proxy"`
+	Sort     bool   `json:"sort"` // folders by kind
+	Quiet    bool   `json:"quiet"`
+	Sleepy   bool   `json:"sleepy"` // let the laptop sleep while downloading
+	Schedule bool   `json:"schedule"`
+	From     string `json:"from"` // HH:MM
+	To       string `json:"to"`
+	After    string `json:"after"` // "", "sleep", "shutdown": once, when all is done
+	Theme    string `json:"theme"`
+	Calm     bool   `json:"calm"` // no animations
+}
+
+type Record struct {
+	Name     string    `json:"name"`
+	Dir      string    `json:"dir"`
+	URL      string    `json:"url"`
+	Size     int64     `json:"size"`
+	Seconds  int64     `json:"seconds"`
+	Peak     int64     `json:"peak"`
+	Finished time.Time `json:"finished"`
+}
+
+func (s *Settings) defaults() {
+	s.Max = min(10, max(1, s.Max))
+	if s.Conns < 1 || s.Conns > 16 {
+		s.Conns = 16
+	}
+	if s.MinSplit < 1 {
+		s.MinSplit = 4
+	}
+	s.MinSplit = min(1024, s.MinSplit)
+	if s.Retry < 1 {
+		s.Retry = 3
+	}
+	s.Limit = max(0, s.Limit)
+	if s.From == "" {
+		s.From, s.To = "00:00", "06:00"
+	}
+}
+
+// open reports whether downloads may run at this time of day.
+func (s Settings) open(now time.Time) bool {
+	if !s.Schedule || s.From == s.To {
+		return true
+	}
+	t := now.Format("15:04")
+	if s.From < s.To {
+		return t >= s.From && t < s.To
+	}
+	return t >= s.From || t < s.To
 }
 
 type Engine struct {
@@ -56,6 +117,9 @@ type Engine struct {
 	data   string
 	Jobs   []*Job   `json:"jobs"`
 	Set    Settings `json:"settings"`
+	Hist   []Record `json:"history"`
+	Life   int64    `json:"lifetime"` // bytes ever downloaded
+	meter  Meter
 	rpc    string
 	secret string
 	aria   *exec.Cmd
@@ -86,11 +150,20 @@ func NewEngine(data string) *Engine {
 	if e.Set.Max < 1 {
 		e.Set.Max = 3
 	}
+	e.Set.defaults()
 	for _, j := range e.Jobs {
 		if j.State == "active" {
 			j.State = "queued"
 		}
 		j.Speed, j.Conns = 0, 0
+	}
+	if e.Hist == nil { // finished before there was a history
+		e.Hist = []Record{}
+		for _, j := range e.Jobs {
+			if j.State == "done" {
+				e.record(j)
+			}
+		}
 	}
 	go keepAwake(e.awake)
 	return e
@@ -135,7 +208,8 @@ func (e *Engine) startAria() error {
 	}
 	cmd := exec.Command(bin, "--conf-path="+conf, "--enable-rpc", "--rpc-listen-port="+strconv.Itoa(port),
 		"--stop-with-process="+strconv.Itoa(os.Getpid()), "--max-concurrent-downloads=64",
-		"--file-allocation=none", "--disk-cache=64M", "--auto-save-interval=2", "--quiet=true")
+		"--file-allocation=none", "--disk-cache=64M", "--auto-save-interval=2", "--quiet=true",
+		"--max-overall-download-limit="+strconv.Itoa(e.Set.Limit)+"K")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	if err := cmd.Start(); err != nil {
 		return err
@@ -177,13 +251,21 @@ func (e *Engine) call(method string, params ...any) (json.RawMessage, error) {
 func (e *Engine) start(j *Job) {
 	opt := map[string]any{
 		"dir": j.Dir, "out": j.Name, "continue": "true", "allow-overwrite": "false", "auto-file-renaming": "false",
-		"split": "16", "max-connection-per-server": "16", "min-split-size": "4M",
-		"max-tries": "0", "retry-wait": "3", "connect-timeout": "20", "timeout": "30",
+		"split": strconv.Itoa(e.Set.Conns), "max-connection-per-server": strconv.Itoa(e.Set.Conns),
+		"min-split-size": strconv.Itoa(e.Set.MinSplit) + "M",
+		"max-tries":      "0", "retry-wait": strconv.Itoa(e.Set.Retry), "connect-timeout": "20", "timeout": "30",
 		"lowest-speed-limit": "1K", "max-file-not-found": "5",
-		"user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36",
+		"user-agent":         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36",
+		"max-download-limit": strconv.Itoa(j.Limit) + "K",
 	}
-	if e.Set.Limit > 0 { // shared evenly between the slots
-		opt["max-download-limit"] = strconv.Itoa(max(1, e.Set.Limit/e.Set.Max)) + "K"
+	if e.Set.Agent != "" {
+		opt["user-agent"] = e.Set.Agent
+	}
+	if e.Set.Proxy != "" {
+		opt["all-proxy"] = e.Set.Proxy
+	}
+	if j.Limit > 0 || e.Set.Limit > 0 {
+		delete(opt, "lowest-speed-limit") // a small limit must not look like a dead connection
 	}
 	if len(j.Headers) > 0 {
 		opt["header"] = j.Headers
@@ -228,7 +310,7 @@ func (e *Engine) poll(j *Job) {
 		e.retry(j, "mesin unduh dimulai ulang")
 		return
 	}
-	var s struct{ Status, CompletedLength, TotalLength, DownloadSpeed, Connections, ErrorCode, ErrorMessage string }
+	var s struct{ Status, CompletedLength, TotalLength, DownloadSpeed, Connections, ErrorCode, ErrorMessage, Bitfield, NumPieces string }
 	json.Unmarshal(r, &s)
 	done, _ := strconv.ParseInt(s.CompletedLength, 10, 64)
 	total, _ := strconv.ParseInt(s.TotalLength, 10, 64)
@@ -236,14 +318,26 @@ func (e *Engine) poll(j *Job) {
 		if done > j.Done {
 			j.tries = 0
 		}
+		if done > j.Done && j.Done > 0 {
+			e.Life += done - j.Done
+		}
 		j.Done, j.Total = done, total
+		if n, _ := strconv.Atoi(s.NumPieces); n > 0 && s.Bitfield != "" {
+			j.Pieces = pieceMap(s.Bitfield, n)
+		}
 	}
+	j.Elapsed++
 	j.Speed, _ = strconv.ParseInt(s.DownloadSpeed, 10, 64)
 	j.Conns, _ = strconv.Atoi(s.Connections)
+	j.Peak = max(j.Peak, j.Speed)
 	switch s.Status {
 	case "complete":
 		j.State, j.gid, j.Headers, j.Speed, j.Conns, j.Note = "done", "", nil, 0, 0, ""
-		j.Done = j.Total
+		j.Done, j.Pieces, j.Finished = j.Total, "", time.Now()
+		e.record(j)
+		if !e.Set.Quiet {
+			notify("Unduhan selesai", j.Name)
+		}
 	case "error":
 		j.gid, j.Speed, j.Conns = "", 0, 0
 		switch {
@@ -261,8 +355,40 @@ func (e *Engine) poll(j *Job) {
 	}
 }
 
+func (e *Engine) record(j *Job) {
+	at := j.Finished
+	if at.IsZero() {
+		at = j.Added
+	}
+	e.Hist = append([]Record{{j.Name, j.Dir, j.URL, j.Total, j.Elapsed, j.Peak, at}}, e.Hist...)
+	e.Hist = e.Hist[:min(len(e.Hist), 500)]
+}
+
+// pieceMap squeezes aria2's bit field into at most 160 cells, each 0 (empty) to 9 (full).
+func pieceMap(field string, n int) string {
+	cells := min(160, n)
+	have, all := make([]int, cells), make([]int, cells)
+	for i := 0; i < n && i/4 < len(field); i++ {
+		v, err := strconv.ParseUint(field[i/4:i/4+1], 16, 8)
+		if err != nil {
+			return ""
+		}
+		c := i * cells / n
+		all[c]++
+		if v&(8>>(i%4)) != 0 {
+			have[c]++
+		}
+	}
+	out := make([]byte, cells)
+	for c := range out {
+		out[c] = byte('0' + have[c]*9/max(1, all[c]))
+	}
+	return string(out)
+}
+
 func (e *Engine) Run() {
 	var saved time.Time
+	busy := false
 	for range time.Tick(time.Second) {
 		e.mu.Lock()
 		select {
@@ -275,10 +401,15 @@ func (e *Engine) Run() {
 			e.startAria()
 		default:
 		}
+		open := e.Set.open(time.Now())
 		active := 0
 		for _, j := range e.Jobs {
 			if j.State == "active" {
 				e.poll(j)
+			}
+			if j.State == "active" && !open {
+				e.stop(j)
+				j.State, j.Note = "queued", "Menunggu jadwal unduh ("+e.Set.From+")"
 			}
 			if j.State == "active" {
 				active++
@@ -290,20 +421,37 @@ func (e *Engine) Run() {
 				continue
 			}
 			waiting = true
-			if active < e.Set.Max && time.Now().After(j.next) {
+			if !open {
+				j.Note = "Menunggu jadwal unduh (" + e.Set.From + ")"
+			} else if active < e.Set.Max && time.Now().After(j.next) {
 				e.start(j)
 				if j.State == "active" {
 					active++
 				}
 			}
 		}
-		if (active > 0 || waiting) && time.Since(saved) > 3*time.Second {
+		if busy && active == 0 && !waiting && e.Set.After != "" {
+			after(e.Set.After)
+			e.Set.After = ""
+			e.save()
+		}
+		busy = active > 0 || waiting
+		var speed int64
+		for _, j := range e.Jobs {
+			speed += j.Speed
+		}
+		var pid int
+		if e.aria != nil && e.aria.Process != nil {
+			pid = e.aria.Process.Pid
+		}
+		e.meter.sample(speed, pid, e.Set.Dir)
+		if busy && time.Since(saved) > 3*time.Second {
 			e.save()
 			saved = time.Now()
 		}
 		e.mu.Unlock()
 		select {
-		case e.awake <- active > 0 || waiting:
+		case e.awake <- busy && open && !e.Set.Sleepy:
 		default:
 		}
 	}
@@ -415,6 +563,8 @@ type AddReq struct {
 	Name    string   `json:"name"`
 	Headers []string `json:"headers"`
 	Partial string   `json:"partial"`
+	Dir     string   `json:"dir"`
+	Later   bool     `json:"later"`
 	Strict  bool     `json:"strict"` // from a browser: only take over a link that really answers
 }
 
@@ -449,13 +599,22 @@ func (e *Engine) Add(a AddReq) (*Job, error) {
 			return j, nil
 		}
 	}
-	if err := os.MkdirAll(e.Set.Dir, 0755); err != nil {
+	dir := e.Set.Dir
+	if filepath.IsAbs(a.Dir) {
+		dir = filepath.Clean(a.Dir)
+	} else if k := kind(name); e.Set.Sort && k != "" {
+		dir = filepath.Join(dir, k)
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, err
 	}
-	j := &Job{ID: randHex(8), URL: a.URL, Dir: e.Set.Dir, Name: e.freeName(e.Set.Dir, name), Headers: a.Headers,
+	j := &Job{ID: randHex(8), URL: a.URL, Dir: dir, Name: e.freeName(dir, name), Headers: a.Headers,
 		State: "queued", Total: size, Added: time.Now()}
 	if status == 401 || status == 403 || status == 404 || status == 410 {
 		j.State, j.Note = "expired", fmt.Sprintf("Server menolak link ini (%d). Ambil link baru lalu Ganti link.", status)
+	}
+	if a.Later && j.State == "queued" {
+		j.State = "paused"
 	}
 	if a.Partial != "" {
 		n, err := importPartial(strings.Trim(a.Partial, `" `), filepath.Join(j.Dir, j.Name), size)
@@ -531,6 +690,17 @@ func (e *Engine) Act(id, action, value string) error {
 			}
 			e.stop(j)
 			j.URL, j.State, j.next, j.tries, j.Note = u.String(), "queued", time.Time{}, 0, ""
+		case "top":
+			e.Jobs = append([]*Job{j}, append(e.Jobs[:i:i], e.Jobs[i+1:]...)...)
+		case "limit":
+			n, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil || n < 0 {
+				return fmt.Errorf("batas harus angka KB/s")
+			}
+			j.Limit = n
+			if j.gid != "" {
+				e.call("aria2.changeOption", j.gid, map[string]string{"max-download-limit": strconv.Itoa(n) + "K"})
+			}
 		case "remove", "delete":
 			e.stop(j)
 			if action == "delete" || j.State != "done" {
@@ -573,21 +743,39 @@ func (e *Engine) hash(j *Job, file string) {
 	e.save()
 }
 
+// Configure never restarts a running download: the speed limit changes live, the rest applies to the next start.
 func (e *Engine) Configure(s Settings) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if filepath.IsAbs(s.Dir) {
-		e.Set.Dir = filepath.Clean(s.Dir)
+		s.Dir = filepath.Clean(s.Dir)
+	} else {
+		s.Dir = e.Set.Dir
 	}
-	e.Set.Max = min(10, max(1, s.Max))
-	e.Set.Limit = max(0, s.Limit)
-	for _, j := range e.Jobs { // running ones restart with the new limit
-		if j.State == "active" {
-			e.stop(j)
-			j.State = "queued"
+	s.defaults()
+	e.Set = s
+	e.call("aria2.changeGlobalOption", map[string]string{"max-overall-download-limit": strconv.Itoa(s.Limit) + "K"})
+	e.save()
+}
+
+func (e *Engine) Bulk(action string) {
+	e.mu.Lock()
+	ids := []string{}
+	for _, j := range e.Jobs {
+		if (j.State == "done") == (action == "remove") { // "remove" clears the finished lines only
+			ids = append(ids, j.ID)
 		}
 	}
-	e.save()
+	if action == "history" {
+		e.Hist, ids = []Record{}, nil
+		e.save()
+	}
+	e.mu.Unlock()
+	for _, id := range ids {
+		if action == "pause" || action == "resume" || action == "remove" {
+			e.Act(id, action, "")
+		}
+	}
 }
 
 // Shutdown lets aria2 write its control files before we go.

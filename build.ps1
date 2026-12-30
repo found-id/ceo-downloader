@@ -1,4 +1,5 @@
 # Builds Ceo Downloader, installs it for this user, and makes the desktop shortcut.
+# An installed copy that is downloading is left alone: the update waits until nothing is running.
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 if (-not (Test-Path bin\aria2c.exe)) {
@@ -10,9 +11,28 @@ if (-not (Test-Path bin\aria2c.exe)) {
 }
 go build -trimpath -ldflags "-s -w -H windowsgui" -o bin\CeoDownloader.exe .
 if ($LASTEXITCODE) { throw 'Build gagal' }
+
 $app = "$env:LOCALAPPDATA\Programs\CeoDownloader"; New-Item -ItemType Directory -Force $app | Out-Null
+$tokenFile = "$env:LOCALAPPDATA\CeoDownloader\token"
+$fresh = -not (Test-Path "$app\CeoDownloader.exe")
+function Get-State {
+    if (-not (Test-Path $tokenFile)) { return $null }
+    try { Invoke-RestMethod http://127.0.0.1:6877/api/state -Headers @{ 'X-Ceo-Token' = (Get-Content $tokenFile -Raw).Trim() } -TimeoutSec 10 } catch { $null }
+}
+$state = Get-State
+if ($state) {
+    while ($state -and @($state.jobs | Where-Object { $_.state -eq 'active' -or $_.state -eq 'queued' }).Count) {
+        Write-Host 'Menunggu unduhan selesai sebelum memperbarui...'; Start-Sleep 20; $state = Get-State
+    }
+    if ($state) {
+        Invoke-RestMethod http://127.0.0.1:6877/api/quit -Method Post -Body '{}' -Headers @{ 'X-Ceo-Token' = (Get-Content $tokenFile -Raw).Trim() } | Out-Null
+        Start-Sleep 7
+    }
+}
 Copy-Item bin\CeoDownloader.exe, bin\aria2c.exe $app -Force
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Ceo Downloader.lnk'))
 $s.TargetPath = "$app\CeoDownloader.exe"; $s.WorkingDirectory = $app; $s.Save()
-Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' CeoDownloader "`"$app\CeoDownloader.exe`" --background"
+# Start at login is switched on once; after that the setting in the app decides.
+if ($fresh) { Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' CeoDownloader "`"$app\CeoDownloader.exe`" --background" }
+if ($state) { Start-Process "$app\CeoDownloader.exe" --background }
 Write-Host "Terpasang di $app"

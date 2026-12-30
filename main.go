@@ -100,7 +100,7 @@ func main() {
 			c.Headers = nil // cookies stay here
 			list = append(list, c)
 		}
-		reply(w, map[string]any{"jobs": list, "settings": e.Set}, nil)
+		reply(w, map[string]any{"jobs": list, "settings": e.Set, "meter": &e.meter, "lifetime": e.Life}, nil)
 	})
 	api("POST /api/add", func(w http.ResponseWriter, r *http.Request) {
 		var a AddReq
@@ -130,6 +130,42 @@ func main() {
 			return
 		}
 		e.Configure(s)
+		reply(w, true, nil)
+	})
+	api("GET /api/history", func(w http.ResponseWriter, r *http.Request) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		reply(w, e.Hist, nil)
+	})
+	api("GET /api/storage", func(w http.ResponseWriter, r *http.Request) { reply(w, e.Storage(), nil) })
+	api("POST /api/recycle", func(w http.ResponseWriter, r *http.Request) {
+		var a struct{ Path string }
+		if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+			reply(w, nil, err)
+			return
+		}
+		reply(w, true, e.Recycle(a.Path))
+	})
+	api("POST /api/bulk", func(w http.ResponseWriter, r *http.Request) {
+		var a struct{ Action string }
+		if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+			reply(w, nil, err)
+			return
+		}
+		e.Bulk(a.Action)
+		reply(w, true, nil)
+	})
+	api("POST /api/pick", func(w http.ResponseWriter, r *http.Request) { reply(w, map[string]string{"dir": pickFolder()}, nil) })
+	api("POST /api/autostart", func(w http.ResponseWriter, r *http.Request) {
+		var a struct{ On *bool }
+		json.NewDecoder(r.Body).Decode(&a)
+		if a.On != nil && os.Getenv("CEO_PORT") == "" { // a test copy leaves the real setting alone
+			setAutostart(*a.On)
+		}
+		reply(w, map[string]bool{"on": autostart()}, nil)
+	})
+	api("POST /api/abort", func(w http.ResponseWriter, r *http.Request) {
+		hidden("shutdown.exe", "/a").Run()
 		reply(w, true, nil)
 	})
 	api("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
